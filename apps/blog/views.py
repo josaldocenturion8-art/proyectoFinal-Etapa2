@@ -20,10 +20,13 @@ from apps.blog.forms import (
 from .models import (
     Articulo,
     Categoria,
-    Comentario
+    Comentario,
+    Perfil
 )
 
 from .forms import ContactoForm
+from .models import AcercaDe
+
 
 def index(request):
     orden = request.GET.get('orden', 'reciente')
@@ -52,7 +55,45 @@ def index(request):
 
 
 def about(request):
-    return render(request, 'pages/about.html')
+    try:
+        acerca_de = AcercaDe.objects.first()
+        
+        # Si existe contenido de integrantes, procesarlo
+        if acerca_de and acerca_de.integrantes:
+            # Procesar cada línea para destacar el nombre
+            lineas_procesadas = []
+            for linea in acerca_de.integrantes.split('\n'):
+                linea = linea.strip()
+                if linea and '-' in linea:
+                    # Formato: "• Nombre Apellido - Cargo"
+                    # Separar nombre y cargo
+                    partes = linea.split(' - ', 1)
+                    if len(partes) == 2:
+                        nombre = partes[0].replace('•', '').strip()
+                        cargo = partes[1].strip()
+                        # Crear HTML con nombre en negrita
+                        linea_formateada = f"<strong>{nombre}</strong> - {cargo}"
+                        lineas_procesadas.append(linea_formateada)
+                    else:
+                        lineas_procesadas.append(linea)
+                elif linea:
+                    lineas_procesadas.append(linea)
+            
+            # Unir las líneas procesadas
+            integrantes_html = '\n'.join(lineas_procesadas)
+        else:
+            integrantes_html = None
+            
+    except:
+        acerca_de = None
+        integrantes_html = None
+    
+    context = {
+        'acerca_de': acerca_de,
+        'integrantes_html': integrantes_html
+    }
+    return render(request, 'pages/about.html', context)
+
 
 def detalle_articulo(request, id):
     articulo = get_object_or_404(Articulo, id=id)
@@ -78,6 +119,7 @@ def detalle_articulo(request, id):
     }
     return render(request, 'blog/articulo_detail.html', context)
 
+
 def registro(request):
     if request.method == 'POST':
         form = RegistroForm(request.POST)
@@ -89,9 +131,16 @@ def registro(request):
         form = RegistroForm()
     return render(request, 'users/register.html', {'form': form})
 
-# --- Verifica si es superusuario O si tiene el rol de colaborador en su perfil ---
+
+# --- Verifica si es superusuario O si tiene el rol de colaborador o administrador ---
 def es_colaborador(user):
-    return user.is_authenticated and (user.is_superuser or (hasattr(user, 'perfil') and user.perfil.rol == 'colaborador'))
+    return user.is_authenticated and (user.is_superuser or (hasattr(user, 'perfil') and user.perfil.es_colaborador_o_superior()))
+
+
+# --- Verifica si es administrador ---
+def es_administrador(user):
+    return user.is_authenticated and (user.is_superuser or (hasattr(user, 'perfil') and user.perfil.es_administrador()))
+
 
 @user_passes_test(es_colaborador)
 def crear_articulo(request):
@@ -106,6 +155,7 @@ def crear_articulo(request):
         form = ArticuloForm()
     return render(request, 'blog/articulo_form.html', {'form': form, 'titulo': 'Crear Nuevo Artículo'})
 
+
 @user_passes_test(es_colaborador)
 def editar_articulo(request, id):
     articulo = get_object_or_404(Articulo, id=id)
@@ -118,6 +168,7 @@ def editar_articulo(request, id):
         form = ArticuloForm(instance=articulo)
     return render(request, 'blog/articulo_form.html', {'form': form, 'titulo': 'Editar Artículo'})
 
+
 @user_passes_test(es_colaborador)
 def eliminar_articulo(request, id):
     articulo = get_object_or_404(Articulo, id=id)
@@ -126,11 +177,12 @@ def eliminar_articulo(request, id):
         return redirect('index')
     return render(request, 'blog/articulo_confirm_delete.html', {'articulo': articulo})
 
+
 @login_required
 def editar_comentario(request, id):
     comentario = get_object_or_404(Comentario, id=id)
     es_autor = request.user == comentario.autor
-    es_colaborador = request.user.is_superuser or (hasattr(request.user, 'perfil') and request.user.perfil.rol == 'colaborador')
+    es_colaborador = request.user.is_superuser or (hasattr(request.user, 'perfil') and request.user.perfil.es_colaborador_o_superior())
     if not es_autor and not es_colaborador:
         return redirect('detalle_articulo', id=comentario.articulo.id)
 
@@ -150,11 +202,12 @@ def editar_comentario(request, id):
         'titulo_pagina': titulo 
     })
 
+
 @login_required
 def eliminar_comentario(request, id):
     comentario = get_object_or_404(Comentario, id=id)
     es_autor = request.user == comentario.autor
-    es_colaborador = request.user.is_superuser or (hasattr(request.user, 'perfil') and request.user.perfil.rol == 'colaborador')
+    es_colaborador = request.user.is_superuser or (hasattr(request.user, 'perfil') and request.user.perfil.es_colaborador_o_superior())
 
     if not es_autor and not es_colaborador:
         return redirect('detalle_articulo', id=comentario.articulo.id)
@@ -165,6 +218,7 @@ def eliminar_comentario(request, id):
         return redirect('detalle_articulo', id=articulo_id)
     
     return render(request, 'blog/comentario_confirm_delete.html', {'comentario': comentario})
+
 
 def contact(request):
     if request.method == 'POST':
@@ -202,6 +256,7 @@ def contact(request):
 
     return render(request, 'pages/contact.html', {'form': form})
 
+
 def listar_por_categoria(request, categoria_id):
     categoria = get_object_or_404(Categoria, id=categoria_id)
     orden = request.GET.get('orden', 'reciente')
@@ -223,3 +278,41 @@ def listar_por_categoria(request, categoria_id):
     }
     return render(request, 'pages/index.html', context)
 
+
+@user_passes_test(es_administrador)
+def gestion_usuarios(request):
+    """Vista para que administradores gestionen roles de usuarios"""
+    usuarios = User.objects.all().select_related('perfil').order_by('username')
+    
+    if request.method == 'POST':
+        usuario_id = request.POST.get('usuario_id')
+        nuevo_rol = request.POST.get('rol')
+        
+        if usuario_id and nuevo_rol:
+            try:
+                usuario = User.objects.get(id=usuario_id)
+                # No permitir cambiar el rol de superusuarios
+                if not usuario.is_superuser:
+                    perfil, created = Perfil.objects.get_or_create(usuario=usuario)
+                    # Administradores solo pueden asignar roles de miembro o colaborador
+                    if nuevo_rol in ['miembro', 'colaborador']:
+                        perfil.rol = nuevo_rol
+                        perfil.save()
+                        messages.success(request, f'Rol de {usuario.username} actualizado a {perfil.get_rol_display()}')
+                    else:
+                        messages.error(request, 'No tienes permisos para asignar ese rol')
+                else:
+                    messages.warning(request, 'No se puede modificar el rol de un superusuario')
+            except User.DoesNotExist:
+                messages.error(request, 'Usuario no encontrado')
+        
+        return redirect('gestion_usuarios')
+    
+    # Solo roles que el administrador puede asignar
+    roles_disponibles = [('miembro', 'Miembro'), ('colaborador', 'Colaborador')]
+    
+    context = {
+        'usuarios': usuarios,
+        'roles_disponibles': roles_disponibles,
+    }
+    return render(request, 'users/gestion_usuarios.html', context)
